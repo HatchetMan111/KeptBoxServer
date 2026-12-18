@@ -58,7 +58,7 @@ bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO 
 
 Am Ende zeigt der Installer die **URL** (`http://<CT-IP>:8080`), das Root-Passwort und die nächsten Schritte. Erst der erste Browser-Aufruf legt das Administrator-Konto an – es gibt keine offene Registrierung.
 
-> **Hinweis:** Der Installer wählt automatisch einen Thin-Pool (`lvmthin`/`zfspool`/`btrfs`) als Storage, sonst `dir`/`lvm`. Ist der Thin-Pool fast voll, hilft `--storage local` (dir-Storage) weiter.
+> **Hinweis zur Storage-Wahl:** Der Installer wählt automatisch – bevorzugt einen Thin-Pool (`lvmthin`/`zfspool`/`btrfs`), aber nur wenn dort genug Platz für die Wunsch-Disk ist. Sonst nimmt er einen anderen Storage mit genug Platz; hat keiner genug, warnt er und nimmt den größten (sparse, Platz beobachten). Auf volle Thin-Pools schreibt er also nicht blind. Mit `--storage NAME` überschreibst du die Wahl.
 
 ---
 
@@ -129,7 +129,7 @@ Zusätzlich werden Umgebungsvariablen als Defaults akzeptiert: `CT_ID`/`CTID`, `
 
 ## Wie der Installer arbeitet
 
-1. **Vorprüfung**: root + `pct`, bestehende CTs mit gleichem Hostname (bietet Update an bzw. `--force`), Eingabe-Validierung, Storage-Wahl (Thin-Pool zuerst, Host-Root vermeiden), arch-passendes Debian-13/12-Template (`pveam`, amd64/arm64).
+1. **Vorprüfung**: root + `pct`, bestehende CTs mit gleichem Hostname (bietet Update an bzw. `--force`), Eingabe-Validierung, platzbewusste Storage-Wahl (Thin-Pool zuerst – aber nur mit genug freiem Platz für die Disk; sonst Ausweich-Storage bzw. größter mit Warnung), arch-passendes Debian-13/12-Template (`pveam`, amd64/arm64).
 2. **Container**: `pct create` unprivileged, `nesting=1,keyctl=1`, `onboot=1`, `--start 1`; prüft danach, ob der CT wirklich läuft (`Failed to spawn`-Falle), wartet auf DHCP-IP und DNS (3× bestätigt, sonst Fallback-Nameserver + dhclient-Hook).
 3. **Im Container** (idempotent):
    - `ca-certificates` + `curl` (nur falls nötig), Zeitzone setzen
@@ -234,7 +234,7 @@ Der Default (16 GB) reicht für das Programm + Helfer + eine kleine Bibliothek. 
 
 | Thema | Problem | Lösung |
 |---|---|---|
-| Storage voll | `local-lvm` (Thin-Pool) fast voll → `pct create` scheitert oder Disk voll | `--storage local` nutzen, Thin-Pool aufräumen/vergrößern; Installer warnt bei `>90 %` nicht automatisch – Platz vorher prüfen |
+| Storage voll | `local-lvm` (Thin-Pool) fast voll → Disk/Thin-Pool läuft voll | Installer prüft `pvesm status` und nimmt einen Thin-Pool nur bei genug freiem Platz (sonst Ausweich-Storage mit Warnung; notfalls größter Storage, ggf. sparse). Mit `--storage local` oder `--rootfs 8` selbst steuern; Thin-Pool aufräumen/vergrößern |
 | Helfer auf arm64 | Kein Auto-Download von Python/OpenCV/ffmpeg | `apt install ffmpeg poppler-utils python3-opencv` (optional, Vorschauen/Gesichter gehen auch ohne) |
 | DNS im CT | DHCP-DNS flaky → Downloads scheitern | Installer prüft 3× und setzt Fallback-Nameserver + dhclient-Hook |
 | inotify-Limit | „cannot watch every folder" im Log bei riesigen Bäumen | Installer setzt `fs.inotify.max_user_watches = 1048576` (sysctl.d); notfalls Scan nutzen |
@@ -254,20 +254,22 @@ Der Default (16 GB) reicht für das Programm + Helfer + eine kleine Bibliothek. 
 
 ```bash
 bash harness/run.sh
-# → Ergebnis: 226 bestanden, 0 fehlgeschlagen
+# → Ergebnis: 236 bestanden, 0 fehlgeschlagen
 ```
 
-Abgedeckt u. a.: alle Argument-/Validierungsfehler, Install End-to-End (inkl. nacktem Debian: `curl`/`ca-certificates` werden per apt nachinstalliert), statische IP + alle Optionen + Versions-Pin, SSH-Key, Env-Variablen, `--non-interactive`, arm64-Pfad, Template-Download, DNS-Fallback, SHA-256-Mismatch (nichts installiert), Download-/SHA256SUMS-/Versionsfehler, defektes Binary (altes bleibt intakt), Health-Check-Fehler mit Diagnose, Spawn-Fehler, bestehender CT / `--force`, `--update` (Port aus Unit, `--port`-Override, gestoppter CT, defektes Binary, Versions-Pin), `--status` (alle Zustände), `--uninstall` (Bestätigung/`--yes`), `$0`-Fallback (`bash -c`), `--debug`.
+Abgedeckt u. a.: alle Argument-/Validierungsfehler, Install End-to-End (inkl. nacktem Debian: `curl`/`ca-certificates` werden per apt nachinstalliert), platzbewusste Storage-Wahl (Thin-Pool mit Platz, Thin-Pool zu voll → `local` mit Warnung, kein Storage groß genug → größter mit Warnung, kein Thin-Pool → `dir`), statische IP + alle Optionen + Versions-Pin, SSH-Key, Env-Variablen, `--non-interactive`, arm64-Pfad, Template-Download, DNS-Fallback, SHA-256-Mismatch (nichts installiert), Download-/SHA256SUMS-/Versionsfehler, defektes Binary (altes bleibt intakt), Health-Check-Fehler mit Diagnose, Spawn-Fehler, bestehender CT / `--force`, `--update` (Port aus Unit, `--port`-Override, gestoppter CT, defektes Binary, Versions-Pin), `--status` (alle Zustände), `--uninstall` (Bestätigung/`--yes`), `$0`-Fallback (`bash -c`), `--debug`.
 
-**Live-Test auf ProxSmartHome (PVE 9.1.1, 2026-12-18):**
+**Live-Test auf ProxSmartHome (PVE 9.1.1, 2026-12-18) – über den GitHub-One-Liner:**
 
-- CT **201** `keptbox`, unprivileged, 2 vCPU / 2048 MB / 8 GB Disk, Storage `local` (weil `local-lvm` 96,8 % voll war), IP **10.120.1.197** (DHCP), Port 8080
-- Installation: `kept 0.9.0 (unknown, go1.27.3)`, SHA-256 verifiziert, Helfer beim ersten Start selbst geladen (`helpers: ready`, Faces an)
-- Health: `GET /api/v1/health` → **200** `{"status":"ok"}` im CT und vom Host; Web-UI `/` → 200
-- `--status` → grün; `--update` → grün (Binary ersetzt, Dienst neu gestartet, Daten erhalten)
-- **Reboot-Test**: `pct reboot 201` → `onboot: 1`, Dienst nach ~20 s wieder aktiv, Health 200 im CT und vom Host, Helfer sofort wieder da
+- Ablauf wie beim Nutzer: exakt der README-Einzeiler (`bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/KeptBoxServer/main/install/keptbox.sh)"`) auf 10.120.1.11 ausgeführt, ohne lokale Dateien.
+- Installationsdauer ~108 s. **CT 201 `keptbox`**, unprivileged, 2 vCPU / 2048 MB / 16 GB, DHCP-IP **10.120.1.145**, Port 8080, `onboot: 1`.
+- Storage-Wahl automatisch: `local-lvm` hatte nur 8,2 GB frei, `local` 14,1 GB (beides < 16 GB) → Warnung *„Kein Storage hat 16 GB frei – nutze 'local' mit 14.1 GB frei"* → Rootfs `local:201/vm-201-disk-0.raw,size=16G` (sparse).
+- `kept 0.9.0 (unknown, go1.27.3)`, SHA-256 verifiziert, Helfer (ffmpeg/Python/OpenCV) beim ersten Start selbst geladen (`helpers: ready`, `faces: on`).
+- Verifikation: Health im CT und vom Host **200** `{"status":"ok"}`, Web-UI `/` 200 (2829 Bytes).
+- **`--status`** über den README-Einzeiler → grün. **`--update`** über den README-Einzeiler → grün (SHA-256 verifiziert, Binary ersetzt, Dienst neu gestartet, Health 200, Daten erhalten).
+- **Reboot-Test**: `pct reboot 201` → nach ~4 s Dienst wieder aktiv (Uptime 6 s, frischer Prozess), Health im CT + vom Host **200**, Helfer sofort wieder da, IP unverändert 10.120.1.145.
 
-> Hinweis: Der erste Live-Lauf wurde von meinem SSH-Timeout erwischt, weil der Host gerade hohe Last hatte (LVM/VM-Betrieb); der CT war fertig installiert und wurde danach per `--status`, Health-Check, `--update` und Reboot-Test bestätigt. Ein zweiter `--update`-Lauf und `--status` liefen sauber durch.
+> Vorheriger Lauf mit scp-installiertem Script (CT 201 @ 10.120.1.197, `--storage local --rootfs 8`) war ebenfalls grün; der Test-CT wurde für den GitHub-One-Liner-Lauf gelöscht und neu angelegt.
 
 ---
 
