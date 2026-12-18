@@ -336,15 +336,23 @@ EOF
 cat > "$MK/mock-pvesm" <<'EOF'
 #!/usr/bin/env bash
 # pvesm-Mock: pvesm status --content rootdir liefert local (dir) + local-lvm (lvmthin)
+# Werte in KiB wie PVE 9 (Header mit "(KiB)"); Standard: reichlich Platz.
 set -u
 HS="${HARNESS_STATE:?}"
 echo "pvesm $*" >> "$HS/calls.log"
 if [[ "${1:-}" == "status" ]]; then
-    printf 'Name             Type     Status           Total            Used       Available        %%\n'
-    if [[ ! -f "$HS/no_thin" ]]; then
-        printf 'local-lvm        lvmthin  active       1073741824       134217728       939524096    12.50%%\n'
+    printf 'Name             Type     Status           Total (KiB)      Used (KiB) Available (KiB)        %%\n'
+    avail_lvm=939524096    # ~896 GiB
+    avail_local=100663296  # ~96 GiB
+    [[ -f "$HS/thin_full" ]] && avail_lvm=8388608        # 8 GiB
+    if [[ -f "$HS/all_full" ]]; then
+        avail_lvm=8388608     # 8 GiB
+        avail_local=12582912  # 12 GiB
     fi
-    printf 'local            dir      active        134217728        33554432       100663296    25.00%%\n'
+    if [[ ! -f "$HS/no_thin" ]]; then
+        printf 'local-lvm        lvmthin  active       1073741824       134217728       %s   12.50%%\n' "$avail_lvm"
+    fi
+    printf 'local            dir      active        134217728        33554432       %s   25.00%%\n' "$avail_local"
     exit 0
 fi
 exit 0
@@ -803,7 +811,7 @@ reset_state
 ec=$(run_installer); assert_exit 0 "$ec"
 assert_out "Container-IP: $CT_IP"
 assert_out "DNS im Container funktioniert (3x bestätigt)"
-assert_out "Storage automatisch gewählt: local-lvm (Thin-Pool)"
+assert_out "Storage automatisch gewählt: local-lvm (Thin-Pool, 896.0 GB frei)"
 assert_out "Template: debian-13-standard_13.2-1_amd64.tar.zst (arch amd64)"
 assert_fcontains "$HS/ct_200.create" "--unprivileged 1"
 assert_fcontains "$HS/ct_200.create" "nesting=1,keyctl=1"
@@ -922,6 +930,28 @@ reset_state
 echo "getent_mode=fail" > "$HS/getent_mode"
 ec=$(run_installer); assert_exit 1 "$ec"
 assert_out "DNS im Container weiterhin ohne Funktion"
+
+t "Thin-Pool zu voll (8 GB < 16 GB) → automatisch 'local' + Warnung"
+reset_state
+touch "$HS/thin_full"
+ec=$(run_installer); assert_exit 0 "$ec"
+assert_out "Thin-Pool 'local-lvm' hat nur 8.0 GB frei (< 16 GB) – nutze 'local' (96.0 GB frei)"
+assert_fcontains "$HS/ct_200.create" "rootfs local:16"
+assert_no_fcontains "$HS/ct_200.create" "rootfs local-lvm"
+
+t "kein Storage groß genug → größter mit Warnung (sparse)"
+reset_state
+touch "$HS/all_full"
+ec=$(run_installer); assert_exit 0 "$ec"
+assert_out "Kein Storage hat 16 GB frei – nutze 'local' mit 12.0 GB frei"
+assert_fcontains "$HS/ct_200.create" "rootfs local:16"
+
+t "kein Thin-Pool vorhanden → 'local' (dir)"
+reset_state
+touch "$HS/no_thin"
+ec=$(run_installer); assert_exit 0 "$ec"
+assert_out "Storage automatisch gewählt: local (96.0 GB frei)"
+assert_fcontains "$HS/ct_200.create" "rootfs local:16"
 
 # ════════════════ C. Sicherheit / Fehlerfälle ════════════════
 t "SHA-256-Mismatch → Abbruch, nichts installiert"

@@ -296,22 +296,61 @@ select_storage() {
         fi
         return 0
     fi
-    local name type
-    local -a thin=() other=()
+    # pvesm status: Name Type Status Total Used Available [%]. PVE 9 druckt KiB
+    # (Header enthält "KiB"), ältere Versionen Bytes — der Header verrät es.
+    # Available ist die letzte Zahl vor der %-Spalte.
+    local -a rows=()
     if command -v pvesm >/dev/null 2>&1; then
-        while read -r name type; do
-            case "$type" in
-                lvmthin|zfspool|btrfs) thin+=("$name") ;;
-                dir|lvm)               other+=("$name") ;;
-            esac
-        done < <(pvesm status --content rootdir 2>/dev/null | awk 'NR>1 {print $1, $2}')
+        mapfile -t rows < <(pvesm status --content rootdir 2>/dev/null | LC_ALL=C awk '
+            NR==1 { kib = ($0 ~ /KiB/) ? 1 : 0; next }
+            $3 != "active" { next }
+            {
+                nf = NF
+                if ($nf ~ /%$/) nf--
+                if (nf < 4) next
+                v = $nf + 0
+                gb = kib ? v / 1048576 : v / 1073741824
+                printf "%s %s %.1f\n", $1, $2, gb
+            }')
     fi
-    if ((${#thin[@]})); then
-        CT_STORAGE="${thin[0]}"
-        info "Storage automatisch gewählt: ${CT_STORAGE} (Thin-Pool)"
-    elif ((${#other[@]})); then
-        CT_STORAGE="${other[0]}"
-        warn "Kein Thin-Pool verfügbar – nutze '${CT_STORAGE}'. Prüfe den freien Platz!"
+    local thin_q="" thin_q_gb="" other_q="" other_q_gb=""
+    local thin_any="" thin_any_gb="" best="" best_gb=""
+    local row name type avail
+    for row in "${rows[@]}"; do
+        read -r name type avail <<< "$row"
+        case "$type" in
+            lvmthin|zfspool|btrfs)
+                [[ -z "$thin_any" ]] && { thin_any="$name"; thin_any_gb="$avail"; } ;;
+        esac
+        if [[ -z "$best" ]]; then
+            best="$name"; best_gb="$avail"
+        elif awk -v a="$avail" -v b="$best_gb" 'BEGIN { exit !(a > b) }'; then
+            best="$name"; best_gb="$avail"
+        fi
+        # Nur Storage mit genug freiem Platz für die Wunsch-Disk nehmen.
+        if ! awk -v a="$avail" -v need="$CT_ROOTFS" 'BEGIN { exit !(a >= need) }'; then
+            continue
+        fi
+        case "$type" in
+            lvmthin|zfspool|btrfs)
+                [[ -z "$thin_q" ]] && { thin_q="$name"; thin_q_gb="$avail"; } ;;
+            dir|lvm)
+                [[ -z "$other_q" ]] && { other_q="$name"; other_q_gb="$avail"; } ;;
+        esac
+    done
+    if [[ -n "$thin_q" ]]; then
+        CT_STORAGE="$thin_q"
+        info "Storage automatisch gewählt: ${CT_STORAGE} (Thin-Pool, ${thin_q_gb} GB frei)"
+    elif [[ -n "$other_q" ]]; then
+        CT_STORAGE="$other_q"
+        if [[ -n "$thin_any" ]]; then
+            warn "Thin-Pool '${thin_any}' hat nur ${thin_any_gb} GB frei (< ${CT_ROOTFS} GB) – nutze '${CT_STORAGE}' (${other_q_gb} GB frei)"
+        else
+            info "Storage automatisch gewählt: ${CT_STORAGE} (${other_q_gb} GB frei)"
+        fi
+    elif [[ -n "$best" ]]; then
+        CT_STORAGE="$best"
+        warn "Kein Storage hat ${CT_ROOTFS} GB frei – nutze '${CT_STORAGE}' mit ${best_gb} GB frei (ggf. sparse, Platz beobachten!). Thin-Pool aufräumen oder --rootfs kleiner wählen."
     else
         CT_STORAGE="local-lvm"
         warn "Storage nicht ermittelbar (pvesm) – Fallback 'local-lvm'."
