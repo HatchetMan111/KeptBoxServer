@@ -34,7 +34,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.0"   # wird in --status/-Logs ausgegeben – hilft bei Fehlersuche
+INSTALLER_VERSION="1.1.0"   # wird in --status/-Logs ausgegeben – hilft bei Fehlersuche
 APP_NAME="KeptBox"
 APP_SLUG="keptbox"
 UPSTREAM_OWNER="keptbox"
@@ -66,6 +66,12 @@ APP_PORT="${APP_PORT:-${PORT:-8080}}"      # Web-UI/API-Port (Upstream-Default 8
 PORT_SET=false
 TZ_NAME="${TZ_NAME:-}"                     # leer = Zeitzone des Proxmox-Hosts übernehmen
 KEPT_VERSION="${KEPT_VERSION:-}"           # leer = neueste Version von GitHub; sonst z. B. 0.9.0
+ADMIN_USER="${ADMIN_USER:-admin}"          # KeptBox-Admin-Konto (wird beim Setup automatisch angelegt)
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@keptbox.local}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"       # leer = automatisch generieren (20 Hex-Zeichen)
+NO_ADMIN=false                             # --no-admin: Admin-Konto nicht automatisch anlegen
+ADMIN_CREATED=false                        # Admin-Konto in diesem Lauf angelegt
+ADMIN_EXISTS=false                         # Admin-Konto war bereits vorhanden
 INSTALLED_VERSION=""                       # von `kept version` gelesen (Summary/Status)
 OLD_VERSION=""                             # vor --update gelesen
 UPDATE=false
@@ -370,14 +376,14 @@ parse_args() {
     local j=0
     while [[ $j -lt ${#args[@]} ]]; do
         case "${args[$j]}" in
-            --id|--hostname|--storage|--rootfs|--cores|--memory|--swap|--bridge|--ip|--gateway|--port|--tz|--version|--sshkey)
+            --id|--hostname|--storage|--rootfs|--cores|--memory|--swap|--bridge|--ip|--gateway|--port|--tz|--version|--sshkey|--admin-user|--admin-email)
                 if [[ $((j + 1)) -ge ${#args[@]} || "${args[$((j + 1))]}" == --* ]]; then
                     die "Option ${args[$j]} braucht einen Wert (${args[$j]} <Wert>)"
                 fi
                 ;;
-            --password)
+            --password|--admin-password)
                 if [[ $((j + 1)) -ge ${#args[@]} ]]; then
-                    die "Option --password braucht einen Wert (--password <Wert>)"
+                    die "Option ${args[$j]} braucht einen Wert (${args[$j]} <Wert>)"
                 fi
                 ;;
         esac
@@ -403,6 +409,10 @@ parse_args() {
             --port)           APP_PORT="${args[$((i+1))]:-}"; PORT_SET=true; i=$((i+2)) ;;
             --tz)             TZ_NAME="${args[$((i+1))]:-}"; i=$((i+2)) ;;
             --version)        KEPT_VERSION="${args[$((i+1))]:-}"; i=$((i+2)) ;;
+            --admin-user)     ADMIN_USER="${args[$((i+1))]:-}"; i=$((i+2)) ;;
+            --admin-email)    ADMIN_EMAIL="${args[$((i+1))]:-}"; i=$((i+2)) ;;
+            --admin-password) ADMIN_PASSWORD="${args[$((i+1))]:-}"; i=$((i+2)) ;;
+            --no-admin)       NO_ADMIN=true; i=$((i+1)) ;;
             --privileged)     UNPRIV=0; i=$((i+1)) ;;
             --force)          FORCE_RECREATE=true; i=$((i+1)) ;;
             --yes|-y)         ASSUME_YES=true; i=$((i+1)) ;;
@@ -455,6 +465,23 @@ validate_settings() {
     if [[ "$CT_IP" != "dhcp" && -z "$CT_GATEWAY" ]]; then
         die "Statische IP '$CT_IP' verlangt --gateway (z. B. --gateway 192.168.1.1)"
     fi
+    if ! [[ "$ADMIN_USER" =~ ^[a-z0-9][a-z0-9._-]{1,31}$ ]]; then
+        die "Ungültiger Admin-Benutzername: '$ADMIN_USER' (2–32 Zeichen: Kleinbuchstaben, Ziffern, . _ -)"
+    fi
+    if ! [[ "$ADMIN_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]]; then
+        die "Ungültige Admin-E-Mail: '$ADMIN_EMAIL' (z. B. admin@keptbox.local)"
+    fi
+    if [[ -n "$ADMIN_PASSWORD" ]]; then
+        if (( ${#ADMIN_PASSWORD} < 10 )); then
+            die "Admin-Passwort muss mindestens 10 Zeichen lang sein."
+        fi
+        if (( ${#ADMIN_PASSWORD} > 1024 )); then
+            die "Admin-Passwort ist zu lang (max. 1024 Zeichen)."
+        fi
+        if [[ "$ADMIN_PASSWORD" == *\"* || "$ADMIN_PASSWORD" == *\\* || "$ADMIN_PASSWORD" == *$'\n'* || "$ADMIN_PASSWORD" == *$'\t'* ]]; then
+            die "Admin-Passwort darf keine Anführungszeichen, Backslashes, Tabs oder Zeilenumbrüche enthalten."
+        fi
+    fi
     return 0
 }
 
@@ -480,6 +507,10 @@ Optionen (hinter dem schließenden Anführungszeichen anhängen, z. B. ... " --i
   --port PORT        Web-UI/API-Port (Default: 8080)
   --tz ZONE          Zeitzone (Default: Host-Zeitzone, sonst Europe/Berlin)
   --version X.Y.Z    KeptBox-Release pinnen (Default: neueste Version von GitHub)
+  --admin-user NAME  Benutzername des KeptBox-Admin-Kontos (Default: admin)
+  --admin-email MAIL E-Mail des Admin-Kontos (Default: admin@keptbox.local)
+  --admin-password PW Passwort des Admin-Kontos (Default: automatisch generiert, 20 Zeichen)
+  --no-admin         Kein Admin-Konto automatisch anlegen (erster Besuch der Web-UI fragt danach)
   --privileged       Privileged Container (NICHT empfohlen – mehr Host-Angriffsfläche)
   --force            Vorhandenen Container mit gleichem Hostname löschen und neu anlegen
   --yes / -y         Rückfragen überspringen (Default-Werte verwenden)
@@ -861,6 +892,50 @@ verify_installation() {
     fi
 }
 
+# ── Admin-Konto automatisch anlegen (POST /api/v1/setup) ───────────────────
+bootstrap_admin() {
+    local ct_id="$1" state code json
+    ADMIN_CREATED=false
+    ADMIN_EXISTS=false
+    if $NO_ADMIN; then
+        info "Admin-Konto wird nicht automatisch angelegt (--no-admin) – bitte beim ersten Besuch in der Web-UI einrichten."
+        return 0
+    fi
+    # 1) Steht das Setup noch aus? GET /api/v1/setup → {"needs_setup":true}
+    state=$(pct exec "$ct_id" -- curl -s --max-time 10 \
+        "http://127.0.0.1:${APP_PORT}/api/v1/setup" 2>/dev/null || true)
+    if [[ "$state" != *'"needs_setup":true'* ]]; then
+        if [[ "$state" == *'"needs_setup":false'* ]]; then
+            ADMIN_EXISTS=true
+            ok "Admin-Konto existiert bereits – bleibt unverändert (kein Reset)."
+        else
+            warn "Setup-Status nicht lesbar (${state:-leer}) – Admin-Konto bitte in der Web-UI anlegen."
+        fi
+        return 0
+    fi
+    # 2) Erstes Admin-Konto anlegen (POST /api/v1/setup, Schema NewUser)
+    if [[ -z "$ADMIN_PASSWORD" ]]; then
+        ADMIN_PASSWORD=$(openssl rand -hex 10 2>/dev/null || true)
+        if [[ -z "$ADMIN_PASSWORD" ]]; then
+            ADMIN_PASSWORD="keptbox-$(date +%s)"
+        fi
+    fi
+    json=$(printf '{"username":"%s","email":"%s","display_name":"%s","password":"%s"}' \
+        "$ADMIN_USER" "$ADMIN_EMAIL" "$ADMIN_USER" "$ADMIN_PASSWORD")
+    code=$(pct exec "$ct_id" -- curl -s -o /dev/null --max-time 15 -w '%{http_code}' \
+        -H 'Content-Type: application/json' -X POST --data "$json" \
+        "http://127.0.0.1:${APP_PORT}/api/v1/setup" || true)
+    if [[ "$code" == "201" ]]; then
+        ADMIN_CREATED=true
+        ok "Admin-Konto angelegt: ${ADMIN_USER} (${ADMIN_EMAIL})"
+    elif [[ "$code" == "409" || "$code" == "403" ]]; then
+        ADMIN_EXISTS=true
+        warn "Admin-Konto wurde nicht neu angelegt (HTTP ${code}) – es existiert bereits."
+    else
+        warn "Admin-Konto konnte nicht automatisch angelegt werden (HTTP ${code:-unbekannt}) – bitte beim ersten Besuch in der Web-UI anlegen."
+    fi
+}
+
 # ── Zusammenfassung ────────────────────────────────────────────────────────
 print_summary() {
     header "🗂️  KeptBox ist bereit!"
@@ -880,17 +955,32 @@ print_summary() {
         echo -e "  ${GREEN}  📦 Version:    ${INSTALLED_VERSION}${NC}"
     fi
     echo -e "  ${GREEN}  📁 Daten:      ${APP_DIR} (Dateien: ${APP_DIR}/files/<user>/, DB: ${APP_DIR}/.kept/)${NC}"
+    if $ADMIN_CREATED; then
+        echo -e "  ${GREEN}${BOLD}  👤 Login:      ${ADMIN_USER} / ${ADMIN_PASSWORD}   (KeptBox-Admin, E-Mail: ${ADMIN_EMAIL})${NC}"
+    fi
     echo -e "  ${GREEN}  🐚 Terminal:   pct enter ${CT_ID}${NC}"
     if [[ -n "$CT_PASSWORD" ]]; then
-        echo -e "  ${GREEN}  🔑 Root-PW:    ${CT_PASSWORD}  (nur für die Container-Konsole)${NC}"
+        echo -e "  ${GREEN}  🔑 Container:  root / ${CT_PASSWORD}  (nur für die Container-Konsole)${NC}"
     fi
     echo -e "  ${GREEN}  🔧 Installer:  v${INSTALLER_VERSION} (Upstream: ${UPSTREAM_OWNER}/${UPSTREAM_REPO})${NC}"
     echo -e "  ${GREEN}${BOLD}════════════════════════════════════════════════════════════${NC}"
     echo ""
     echo -e "  ${CYAN}Erste Schritte:${NC}"
-    echo "  1. URL oben öffnen → beim ersten Besuch das Administrator-Konto anlegen"
-    echo "     (Name + Passwort). Es gibt keine offene Registrierung – weitere"
-    echo "     Personen legst du unter Settings → Account → Administration an."
+    if $ADMIN_CREATED; then
+        echo "  1. URL oben öffnen und mit dem Admin-Konto anmelden:"
+        echo "       Benutzer: ${ADMIN_USER}   Passwort: ${ADMIN_PASSWORD}"
+        echo "     (Das Konto wurde automatisch angelegt. Bitte das Passwort nach dem"
+        echo "     ersten Login unter Settings → Account → Change Password ändern.)"
+        echo "     Es gibt keine offene Registrierung – weitere Personen legst du unter"
+        echo "     Settings → Account → Administration an."
+    elif $ADMIN_EXISTS; then
+        echo "  1. URL oben öffnen und mit dem bestehenden Admin-Konto anmelden"
+        echo "     (Konto blieb unverändert – kein Passwort-Reset)."
+    else
+        echo "  1. URL oben öffnen → beim ersten Besuch das Administrator-Konto anlegen"
+        echo "     (Name + Passwort). Es gibt keine offene Registrierung – weitere"
+        echo "     Personen legst du unter Settings → Account → Administration an."
+    fi
     echo "  2. Android-App: APK von https://github.com/keptbox/keptbox/releases"
     echo "     (Obtainium-fähig) – in der App Server-Adresse http://${ct_ip}:${APP_PORT} eintragen."
     echo "  3. Fotos/Dateien liegen als ganz normale Dateien unter ${APP_DIR}/files/<user>/."
@@ -1055,6 +1145,7 @@ do_install() {
 
     run_inner_setup "$CT_ID"
     verify_installation "$CT_ID"
+    bootstrap_admin "$CT_ID"
     print_summary
 }
 
@@ -1088,6 +1179,7 @@ do_update() {
 
     run_inner_setup "$ct_id"
     verify_installation "$ct_id"
+    bootstrap_admin "$ct_id"
 
     if [[ -n "$OLD_VERSION" && -n "$INSTALLED_VERSION" && "$OLD_VERSION" != "$INSTALLED_VERSION" ]]; then
         ok "Update abgeschlossen: ${OLD_VERSION} → ${INSTALLED_VERSION} (Daten blieben erhalten)"

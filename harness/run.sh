@@ -225,6 +225,7 @@ case "$cmd" in
     destroy)
         /bin/sed -i "/^$id /d" "$HS/ct_list"
         rm -f "$HS/ct_${id}".status "$HS/ct_${id}".create "$HS/ct_${id}.hostname"
+        rm -f "$HS/setup_done" "$HS/admin_created"
         exit 0 ;;
     push)
         src="$1"; dst="$2"
@@ -365,10 +366,13 @@ set -u
 HS="${HARNESS_STATE:?}"
 MK="$(dirname "$HS")"
 url=""; outfile=""; writefmt=""
+method="GET"; data=""
 prev=""
 for a in "$@"; do
     if [[ "$prev" == "-o" ]]; then outfile="$a"; fi
     if [[ "$prev" == "-w" ]]; then writefmt="$a"; fi
+    if [[ "$prev" == "-X" || "$prev" == "--request" ]]; then method="$a"; fi
+    if [[ "$prev" == "-d" || "$prev" == "--data" || "$prev" == "--data-binary" ]]; then data="$a"; fi
     case "$a" in http://*|https://*) url="$a" ;; esac
     prev="$a"
 done
@@ -419,6 +423,34 @@ case "$url" in
     https://github.com/keptbox/keptbox/releases/download/v*/KeptBox.apk)
         [[ -f "$HS/download_fail" ]] && exit 22
         [[ -n "$outfile" ]] && printf 'APK-STUB\n' > "$outfile"
+        exit 0 ;;
+esac
+
+case "$url" in
+    http://127.0.0.1:*/api/v1/setup)
+        if [[ "$method" == "POST" ]]; then
+            if [[ -f "$HS/setup_fail" ]]; then
+                [[ "$writefmt" == *http_code* ]] && echo 500
+                exit 0
+            fi
+            if [[ -f "$HS/setup_done" ]]; then
+                [[ "$writefmt" == *http_code* ]] && echo 409
+                exit 0
+            fi
+            if [[ -z "$data" ]]; then
+                [[ "$writefmt" == *http_code* ]] && echo 400
+                exit 0
+            fi
+            printf '%s' "$data" > "$HS/admin_created"
+            touch "$HS/setup_done"
+            [[ "$writefmt" == *http_code* ]] && echo 201
+            exit 0
+        fi
+        if [[ -f "$HS/setup_done" ]]; then
+            printf '{"needs_setup":false}\n'
+        else
+            printf '{"needs_setup":true}\n'
+        fi
         exit 0 ;;
 esac
 
@@ -683,7 +715,7 @@ seed_ct() { # laufender CT mit installierter KeptBox (alte Version 0.8.0, Port 8
     echo "running" > "$HS/ct_200.status"
     echo "keptbox" > "$HS/ct_200.hostname"
     seed_inner_curl
-    touch "$HS/kept_active"
+    touch "$HS/kept_active" "$HS/setup_done"
     cat > "$MK/etc/systemd/system/keptbox.service" <<UNITSEED
 [Unit]
 Description=KeptBox
@@ -930,6 +962,68 @@ reset_state
 echo "getent_mode=fail" > "$HS/getent_mode"
 ec=$(run_installer); assert_exit 1 "$ec"
 assert_out "DNS im Container weiterhin ohne Funktion"
+
+t "Admin-Konto wird beim Install automatisch angelegt + Zugangsdaten in der Summary"
+reset_state
+ec=$(run_installer); assert_exit 0 "$ec"
+assert_out "Admin-Konto angelegt: admin (admin@keptbox.local)"
+assert_file "$HS/admin_created"
+assert_fcontains "$HS/admin_created" '"username":"admin"'
+assert_fcontains "$HS/admin_created" '"email":"admin@keptbox.local"'
+pw=$(sed -n 's/.*"password":"\([^"]*\)".*/\1/p' "$HS/admin_created")
+if [[ ${#pw} -eq 20 ]]; then pass "Admin-Passwort 20 Zeichen generiert"; else fail "Admin-Passwort unerwartet lang: ${#pw}"; fi
+assert_out "👤 Login:      admin / ${pw}"
+assert_out "Benutzer: admin"
+assert_out "Passwort: ${pw}"
+
+t "Admin-Flags (--admin-user / --admin-email / --admin-password)"
+reset_state
+ec=$(run_installer --admin-user chef --admin-email chef@example.org --admin-password 'StartPasswort123'); assert_exit 0 "$ec"
+assert_fcontains "$HS/admin_created" '"username":"chef"'
+assert_fcontains "$HS/admin_created" '"email":"chef@example.org"'
+assert_fcontains "$HS/admin_created" '"password":"StartPasswort123"'
+assert_out "👤 Login:      chef / StartPasswort123"
+assert_out "Admin-Konto angelegt: chef (chef@example.org)"
+
+t "--no-admin: kein Konto anlegen, Hinweis auf Web-UI"
+reset_state
+ec=$(run_installer --no-admin); assert_exit 0 "$ec"
+assert_out "wird nicht automatisch angelegt (--no-admin)"
+assert_out "beim ersten Besuch das Administrator-Konto anlegen"
+assert_no_file "$HS/admin_created"
+assert_no_out "👤 Login:"
+
+t "Admin-Konto existiert bei --update → kein Reset, keine Zugangsdaten"
+seed_ct
+ec=$(run_installer --update); assert_exit 0 "$ec"
+assert_out "Admin-Konto existiert bereits"
+assert_no_file "$HS/admin_created"
+assert_no_out "👤 Login:"
+
+t "--update ohne bestehendes Konto legt Admin an und zeigt Daten"
+seed_ct
+rm -f "$HS/setup_done"
+ec=$(run_installer --update); assert_exit 0 "$ec"
+assert_out "Admin-Konto angelegt: admin"
+assert_file "$HS/admin_created"
+assert_out "👤 Login:      admin / "
+
+t "Admin-Anlage schlägt fehl (HTTP 500) → Warnung, Installation trotzdem erfolgreich"
+reset_state
+touch "$HS/setup_fail"
+ec=$(run_installer); assert_exit 0 "$ec"
+assert_out "Admin-Konto konnte nicht automatisch angelegt werden (HTTP 500)"
+assert_file "$HS/ct_200.create"
+assert_no_file "$HS/admin_created"
+assert_out "beim ersten Besuch das Administrator-Konto anlegen"
+
+t "Admin-Validierung: Benutzer / E-Mail / Passwort ungültig"
+reset_state
+ec=$(run_installer --admin-user "ADMIN!"); assert_exit 1 "$ec"; assert_out "Ungültiger Admin-Benutzername"
+ec=$(run_installer --admin-email "kaputt"); assert_exit 1 "$ec"; assert_out "Ungültige Admin-E-Mail"
+ec=$(run_installer --admin-password "kurz"); assert_exit 1 "$ec"; assert_out "mindestens 10 Zeichen"
+ec=$(run_installer --admin-password 'mit"quote123'); assert_exit 1 "$ec"; assert_out "keine Anführungszeichen"
+ec=$(run_installer --admin-password); assert_exit 1 "$ec"; assert_out "Option --admin-password braucht einen Wert"
 
 t "Thin-Pool zu voll (8 GB < 16 GB) → automatisch 'local' + Warnung"
 reset_state

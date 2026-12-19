@@ -56,7 +56,7 @@ bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO 
   -- --id 210 --rootfs 100 --ip 192.168.1.50/24 --gateway 192.168.1.1 --port 8080
 ```
 
-Am Ende zeigt der Installer die **URL** (`http://<CT-IP>:8080`), das Root-Passwort und die nächsten Schritte. Erst der erste Browser-Aufruf legt das Administrator-Konto an – es gibt keine offene Registrierung.
+Am Ende zeigt der Installer die **URL** (`http://<CT-IP>:8080`), die **KeptBox-Zugangsdaten (Benutzer + Passwort)** und das Container-Root-Passwort. Das erste KeptBox-Admin-Konto legt der Installer automatisch per Setup-API an (`POST /api/v1/setup`) und zeigt Benutzername + Passwort in der Erfolgsmeldung; es gibt keine offene Registrierung. Mit `--no-admin` überspringst du das und legst das Konto beim ersten Web-Besuch selbst an.
 
 > **Hinweis zur Storage-Wahl:** Der Installer wählt automatisch – bevorzugt einen Thin-Pool (`lvmthin`/`zfspool`/`btrfs`), aber nur wenn dort genug Platz für die Wunsch-Disk ist. Sonst nimmt er einen anderen Storage mit genug Platz; hat keiner genug, warnt er und nimmt den größten (sparse, Platz beobachten). Auf volle Thin-Pools schreibt er also nicht blind. Mit `--storage NAME` überschreibst du die Wahl.
 
@@ -114,6 +114,10 @@ Optionen werden direkt hinter dem schließenden Anführungszeichen des Einzeiler
 | `--port PORT` | `8080` | Web-UI/API-Port |
 | `--tz ZONE` | Host-Zeitzone, sonst `Europe/Berlin` | Zeitzone im Container |
 | `--version X.Y.Z` | neueste von GitHub | KeptBox-Release pinnen |
+| `--admin-user NAME` | `admin` | Benutzername des ersten KeptBox-Admin-Kontos (2–32 Zeichen: Kleinbuchstaben, Ziffern, `. _ -`) |
+| `--admin-email MAIL` | `admin@keptbox.local` | E-Mail des Admin-Kontos |
+| `--admin-password PW` | automatisch generiert (20 Hex-Zeichen) | Passwort des Admin-Kontos (min. 10 Zeichen; keine `"`/`\`/Tabs/Zeilenumbrüche) |
+| `--no-admin` | aus | Kein Admin-Konto automatisch anlegen – erster Web-Besuch fragt danach |
 | `--privileged` | aus | Privileged Container (nicht empfohlen) |
 | `--force` | aus | vorhandenen Container mit gleichem Hostname löschen und neu anlegen |
 | `--yes` / `-y` | aus | Rückfragen überspringen |
@@ -123,7 +127,7 @@ Optionen werden direkt hinter dem schließenden Anführungszeichen des Einzeiler
 | `--status` | – | Service, Version, Health-Check und URL anzeigen |
 | `--debug` | – | vollständiges `bash -x`-Trace |
 
-Zusätzlich werden Umgebungsvariablen als Defaults akzeptiert: `CT_ID`/`CTID`, `CT_HOSTNAME`, `CT_STORAGE`/`STORAGE`, `CT_ROOTFS`/`DISK`, `CT_CORES`/`CPU`, `CT_MEMORY`/`RAM`, `CT_SWAP`, `CT_BRIDGE`/`BRIDGE`, `CT_IP`/`STATIC_IP`, `CT_GATEWAY`/`GATEWAY`, `CT_PASSWORD`, `CT_SSHKEY`, `APP_PORT`/`PORT`, `TZ_NAME`, `KEPT_VERSION`.
+Zusätzlich werden Umgebungsvariablen als Defaults akzeptiert: `CT_ID`/`CTID`, `CT_HOSTNAME`, `CT_STORAGE`/`STORAGE`, `CT_ROOTFS`/`DISK`, `CT_CORES`/`CPU`, `CT_MEMORY`/`RAM`, `CT_SWAP`, `CT_BRIDGE`/`BRIDGE`, `CT_IP`/`STATIC_IP`, `CT_GATEWAY`/`GATEWAY`, `CT_PASSWORD`, `CT_SSHKEY`, `APP_PORT`/`PORT`, `TZ_NAME`, `KEPT_VERSION`, `ADMIN_USER`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`.
 
 ---
 
@@ -140,7 +144,8 @@ Zusätzlich werden Umgebungsvariablen als Defaults akzeptiert: `CT_ID`/`CTID`, `
    - systemd-Unit `keptbox.service`: `User=kept`, `KEPT_DATA_DIR=/srv/kept`, `KEPT_LISTEN=:<port>`, `Restart=always`, Sandboxing wie Upstream (`ProtectSystem=strict`, `ReadWritePaths=/srv/kept`, `PrivateTmp`, `NoNewPrivileges`, `RestrictAddressFamilies`, `LimitNOFILE=65536` …)
    - `daemon-reload`, `enable`, `restart`
 4. **Verifikation**: `systemctl is-active`, `kept version`, Health-Check im CT (`http://127.0.0.1:<port>/api/v1/health` → HTTP 200) und vom Proxmox-Host über `http://<CT-IP>:<port>/api/v1/health` → HTTP 200. Bei Fehlern: vollständige Diagnose (`systemctl status`, `journalctl -u keptbox`).
-5. **Summary**: URL, Version, Datenpfad, Root-Passwort (einmalig), nächste Schritte, Update-/Deinstall-Befehle.
+5. **Admin-Konto**: `GET /api/v1/setup` prüft, ob noch kein Konto existiert; falls ja, legt der Installer per `POST /api/v1/setup` das erste Admin-Konto an (`--admin-user`, `--admin-email`, `--admin-password` oder automatisch generiertes 20-Zeichen-Hex-Passwort). Existiert schon ein Konto (z. B. bei `--update`), bleibt es unangetastet – kein Reset. Mit `--no-admin` wird dieser Schritt übersprungen.
+6. **Summary**: URL, Version, Datenpfad, **KeptBox-Login (Benutzer / Passwort)**, Container-Login (root / Passwort), nächste Schritte, Update-/Deinstall-Befehle.
 
 Bei `--update` liest der Installer den Port (und `KEPT_DATA_DIR`) aus der bestehenden Unit, sofern nicht per `--port` überschrieben – dein Setup bleibt erhalten. Daten in `/srv/kept` bleiben unberührt; das Binary wird ersetzt und der Dienst neu gestartet.
 
@@ -148,7 +153,7 @@ Bei `--update` liest der Installer den Port (und `KEPT_DATA_DIR`) aus der besteh
 
 ## Erste Schritte nach der Installation
 
-1. **URL öffnen**: `http://<CT-IP>:8080` → beim ersten Besuch Administrator-Konto anlegen (Name + Passwort).
+1. **URL öffnen und anmelden**: `http://<CT-IP>:8080` → mit dem in der Summary angezeigten **Admin-Konto** (`Benutzer` / `Passwort`) anmelden. Das Passwort steht nur einmal in der Installationsausgabe – bitte nach dem ersten Login unter *Settings → Account → Change Password* ändern. (Mit `--no-admin` oder falls die automatische Anlage scheiterte: beim ersten Besuch Konto anlegen.)
 2. **Personen hinzufügen**: *Settings → Account → Administration → Add person* (mit Speicherlimit, wenn gewünscht). Niemand kann sich selbst registrieren.
 3. **Android-App**: APK von <https://github.com/keptbox/keptbox/releases> (Obtainium-fähig); in der App Servername + Adresse `http://<CT-IP>:8080` eintragen. Laufende Sicherungen: Kamera, WhatsApp, gewählte Ordner.
 4. **Dateien**: liegen als normale Dateien unter `/srv/kept/files/<username>/`. Was du per Dateimanager/rsync dort ablegst, erscheint innerhalb von Sekunden (Watch); Änderungen von anderen Maschinen (SMB/NFS) findet der periodische Scan (alle 15 min, `KEPT_SCAN_INTERVAL`).
@@ -224,7 +229,7 @@ Der Default (16 GB) reicht für das Programm + Helfer + eine kleine Bibliothek. 
     - Bei nginx: `client_max_body_size 0` und `proxy_buffering off` (sonst stoppen Uploads bei 1 MB / Live-Updates fehlen).
     Siehe Upstream `deploy/nginx/keptbox.conf` und `deploy/caddy/Caddyfile`.
 - **Passkeys** funktionieren nur mit Domainname + HTTPS (Browser-Regel); im LAN reicht Passwort (+ optional 2FA).
-- **Nach dem ersten Start**: Root-Passwort des Containers ändern, falls es in der Summary angezeigt wurde; KeptBox-Admin-Konto mit starkem Passwort anlegen.
+- **Nach dem ersten Start**: KeptBox-Admin-Passwort ändern (Summary-Passwort war einmalig sichtbar); Container-Root-Passwort ändern, falls es in der Summary angezeigt wurde.
 - **Container-Isolation**: unprivileged, eigener Systemuser `kept`, systemd-Sandbox (nur `/srv/kept` beschreibbar, kein Home-Zugriff, `NoNewPrivileges`, eingeschränkte Address-Familien). `--privileged` nur im Notfall.
 - **Lizenz**: Upstream ist AGPL-3.0; wer KeptBox als Netzwerkdienst anbietet und ändert, muss die Änderungen offenlegen. Name/Logo sind Upstream-Trademarks.
 
@@ -254,10 +259,10 @@ Der Default (16 GB) reicht für das Programm + Helfer + eine kleine Bibliothek. 
 
 ```bash
 bash harness/run.sh
-# → Ergebnis: 236 bestanden, 0 fehlgeschlagen
+# → Ergebnis: 279 bestanden, 0 fehlgeschlagen
 ```
 
-Abgedeckt u. a.: alle Argument-/Validierungsfehler, Install End-to-End (inkl. nacktem Debian: `curl`/`ca-certificates` werden per apt nachinstalliert), platzbewusste Storage-Wahl (Thin-Pool mit Platz, Thin-Pool zu voll → `local` mit Warnung, kein Storage groß genug → größter mit Warnung, kein Thin-Pool → `dir`), statische IP + alle Optionen + Versions-Pin, SSH-Key, Env-Variablen, `--non-interactive`, arm64-Pfad, Template-Download, DNS-Fallback, SHA-256-Mismatch (nichts installiert), Download-/SHA256SUMS-/Versionsfehler, defektes Binary (altes bleibt intakt), Health-Check-Fehler mit Diagnose, Spawn-Fehler, bestehender CT / `--force`, `--update` (Port aus Unit, `--port`-Override, gestoppter CT, defektes Binary, Versions-Pin), `--status` (alle Zustände), `--uninstall` (Bestätigung/`--yes`), `$0`-Fallback (`bash -c`), `--debug`.
+Abgedeckt u. a.: alle Argument-/Validierungsfehler, Install End-to-End (inkl. nacktem Debian: `curl`/`ca-certificates` werden per apt nachinstalliert), **Admin-Konto-Anlage** (automatisch mit 20-Zeichen-Passwort + Login-Zeilen in der Summary, `--admin-user/--admin-email/--admin-password`, `--no-admin`, bestehendes Konto bei `--update` unangetastet, `--update` ohne Konto legt an, Anlage-Fehler → Warnung ohne Install-Abbruch), platzbewusste Storage-Wahl (Thin-Pool mit Platz, Thin-Pool zu voll → `local` mit Warnung, kein Storage groß genug → größter mit Warnung, kein Thin-Pool → `dir`), statische IP + alle Optionen + Versions-Pin, SSH-Key, Env-Variablen, `--non-interactive`, arm64-Pfad, Template-Download, DNS-Fallback, SHA-256-Mismatch (nichts installiert), Download-/SHA256SUMS-/Versionsfehler, defektes Binary (altes bleibt intakt), Health-Check-Fehler mit Diagnose, Spawn-Fehler, bestehender CT / `--force`, `--update` (Port aus Unit, `--port`-Override, gestoppter CT, defektes Binary, Versions-Pin), `--status` (alle Zustände), `--uninstall` (Bestätigung/`--yes`), `$0`-Fallback (`bash -c`), `--debug`.
 
 **Live-Test auf ProxSmartHome (PVE 9.1.1, 2026-12-18) – über den GitHub-One-Liner:**
 
