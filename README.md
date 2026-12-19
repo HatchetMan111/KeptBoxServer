@@ -276,6 +276,14 @@ Abgedeckt u. a.: alle Argument-/Validierungsfehler, Install End-to-End (inkl. na
 
 > Vorheriger Lauf mit scp-installiertem Script (CT 201 @ 10.120.1.197, `--storage local --rootfs 8`) war ebenfalls grün; der Test-CT wurde für den GitHub-One-Liner-Lauf gelöscht und neu angelegt.
 
+**Live-Test v1.1.0 – Admin-Konto & Zugangsdaten (19.12.2026, GitHub-One-Liner):**
+
+- `--update` auf dem bestehenden CT 201 (10.120.1.145): *„Admin-Konto existiert bereits – bleibt unverändert (kein Reset)"*, Health 200, Daten erhalten.
+- Frischer Test-CT per README-Einzeiler mit `-- --hostname keptbox-test --id 211 --storage local --rootfs 8`: **CT 211 @ 10.120.1.235:8080**, `kept 0.9.0`. Summary zeigte:
+  `👤 Login: admin / <20-Zeichen-Hex>` und `Benutzer: admin   Passwort: <…>` sowie `🔑 Container: root / <CT-PW>`.
+- `GET /api/v1/setup` → `{"needs_setup":false}`; Login mit dem generierten Passwort → **HTTP 200** (`is_admin: true`), `/api/v1/me` mit Session-Cookie **200**, falsches Passwort → **401**.
+- Test-CT 211 danach per `--uninstall --yes` entfernt; CT 201 blieb unangetastet.
+
 ---
 
 ## Lizenzhinweise
