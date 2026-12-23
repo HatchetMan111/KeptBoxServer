@@ -2,6 +2,10 @@
 
 > **English:** One-click Proxmox LXC installer for KeptBox — a self-hosted file, photo and phone-backup cloud in a single Go binary with built-in web app and Android app.
 
+<p align="center">
+  <img src="docs/media/preview.png" alt="KeptBox preview: private cloud for files, photos and phone backups on Proxmox" width="860">
+</p>
+
 **Installer-Repo:** [github.com/HatchetMan111/KeptBoxServer](https://github.com/HatchetMan111/KeptBoxServer) · **Upstream:** [keptbox/keptbox](https://github.com/keptbox/keptbox) (AGPL-3.0)
 
 **Deine private Cloud auf Proxmox: ein kleiner LXC-Container für Dateien, Fotos und Handy-Backups – ein einziges Go-Programm mit eingebauter Web-App, SQLite-Datenbank und Android-App. Keine Cloud, keine Tracker, deine Dateien bleiben ganz normale Dateien auf deiner Platte.**
